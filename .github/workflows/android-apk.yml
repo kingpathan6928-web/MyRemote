@@ -27,6 +27,10 @@ on:
         description: 'MyRemote build record ID'
         required: false
         type: string
+      user_id:
+        description: 'Authenticated Supabase user ID'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -59,16 +63,14 @@ jobs:
       - name: Update build status - Preparing
         env:
           BUILD_ID: ${{ inputs.build_id }}
+          USER_ID: ${{ inputs.user_id }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           if [[ -n "$BUILD_ID" ]]; then
-            curl --fail --silent --show-error \
-              -X PATCH "$SUPABASE_URL/rest/v1/builds?id=eq.$BUILD_ID" \
-              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Content-Type: application/json" \
-              -d "{\"status\":\"building\",\"progress\":5,\"progress_stage\":\"Preparing\",\"github_run_id\":\"$GITHUB_RUN_ID\",\"github_run_attempt\":$GITHUB_RUN_ATTEMPT}"
+            .github/scripts/supabase-request.sh PATCH \
+              "$SUPABASE_URL/rest/v1/builds?id=eq.$BUILD_ID" \
+              "{\"status\":\"building\",\"progress\":5,\"progress_stage\":\"Preparing\",\"github_run_id\":\"$GITHUB_RUN_ID\",\"github_run_attempt\":$GITHUB_RUN_ATTEMPT}"
           fi
 
       - name: Validate inputs
@@ -162,16 +164,14 @@ jobs:
       - name: Update build status - Building APK
         env:
           BUILD_ID: ${{ inputs.build_id }}
+          USER_ID: ${{ inputs.user_id }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           if [[ -n "$BUILD_ID" ]]; then
-            curl --fail --silent --show-error \
-              -X PATCH "$SUPABASE_URL/rest/v1/builds?id=eq.$BUILD_ID" \
-              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Content-Type: application/json" \
-              -d '{"status":"building","progress":30,"progress_stage":"Building APK"}'
+            .github/scripts/supabase-request.sh PATCH \
+              "$SUPABASE_URL/rest/v1/builds?id=eq.$BUILD_ID" \
+              '{"status":"building","progress":30,"progress_stage":"Building APK"}'
           fi
 
       - name: Build debug APK
@@ -189,22 +189,21 @@ jobs:
       - name: Update build status - APK built
         env:
           BUILD_ID: ${{ inputs.build_id }}
+          USER_ID: ${{ inputs.user_id }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           if [[ -n "$BUILD_ID" ]]; then
-            curl --fail --silent --show-error \
-              -X PATCH "$SUPABASE_URL/rest/v1/builds?id=eq.$BUILD_ID" \
-              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Content-Type: application/json" \
-              -d '{"status":"uploading","progress":80,"progress_stage":"Uploading APK"}'
+            .github/scripts/supabase-request.sh PATCH \
+              "$SUPABASE_URL/rest/v1/builds?id=eq.$BUILD_ID" \
+              '{"status":"uploading","progress":80,"progress_stage":"Uploading APK"}'
           fi
 
       - name: Upload APK to private Supabase Storage
         id: private_upload
         env:
           BUILD_ID: ${{ inputs.build_id }}
+          USER_ID: ${{ inputs.user_id }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
@@ -215,25 +214,31 @@ jobs:
             exit 1
           fi
 
-          STORAGE_PATH="builds/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.apk"
+          if [[ -n "$USER_ID" && -n "$BUILD_ID" ]]; then
+            STORAGE_PATH="${USER_ID}/${BUILD_ID}.apk"
+          else
+            STORAGE_PATH="builds/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.apk"
+          fi
 
-          curl --fail --silent --show-error \
-            -X POST "$SUPABASE_URL/storage/v1/object/apk-builds/$STORAGE_PATH" \
-            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-            -H "Content-Type: application/vnd.android.package-archive" \
-            -H "x-upsert: true" \
-            --data-binary "@$APK_FILE"
+          UPLOAD_HEADERS=(-H "apikey: $SUPABASE_SERVICE_ROLE_KEY" -H "Content-Type: application/vnd.android.package-archive" -H "x-upsert: true")
+          if [[ "$SUPABASE_SERVICE_ROLE_KEY" != sb_secret_* && "$SUPABASE_SERVICE_ROLE_KEY" != sb_publishable_* ]]; then
+            UPLOAD_HEADERS+=(-H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY")
+          fi
+          UPLOAD_BODY="$(mktemp)"
+          trap 'rm -f "$UPLOAD_BODY"' EXIT
+          UPLOAD_STATUS="$(curl --silent --show-error --location --request POST "$SUPABASE_URL/storage/v1/object/apk-builds/$STORAGE_PATH" "${UPLOAD_HEADERS[@]}" --data-binary "@$APK_FILE" --output "$UPLOAD_BODY" --write-out '%{http_code}')"
+          if [[ "$UPLOAD_STATUS" -lt 200 || "$UPLOAD_STATUS" -ge 300 ]]; then
+            echo "Supabase storage upload failed: HTTP $UPLOAD_STATUS" >&2
+            echo "Supabase response (sanitized): $(head -c 500 "$UPLOAD_BODY" | tr '\n' ' ' | sed -E 's/(token|jwt|secret|apikey|authorization)[^,} ]*/\1: [REDACTED]/Ig')" >&2
+            exit 22
+          fi
 
           echo "storage_path=$STORAGE_PATH" >> "$GITHUB_OUTPUT"
 
           if [[ -n "$BUILD_ID" ]]; then
-            curl --fail --silent --show-error \
-              -X PATCH "$SUPABASE_URL/rest/v1/builds?id=eq.$BUILD_ID" \
-              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Content-Type: application/json" \
-              -d "{\"status\":\"completed\",\"progress\":100,\"progress_stage\":\"Completed\",\"apk_path\":\"$STORAGE_PATH\",\"storage_path\":\"$STORAGE_PATH\",\"completed_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+            .github/scripts/supabase-request.sh PATCH \
+              "$SUPABASE_URL/rest/v1/builds?id=eq.$BUILD_ID" \
+              "{\"status\":\"completed\",\"progress\":100,\"progress_stage\":\"Completed\",\"apk_path\":\"$STORAGE_PATH\",\"storage_path\":\"$STORAGE_PATH\",\"completed_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
           fi
 
       - name: Upload APK artifact
@@ -248,14 +253,12 @@ jobs:
         if: failure()
         env:
           BUILD_ID: ${{ inputs.build_id }}
+          USER_ID: ${{ inputs.user_id }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           if [[ -n "$BUILD_ID" ]]; then
-            curl --silent --show-error \
-              -X PATCH "$SUPABASE_URL/rest/v1/builds?id=eq.$BUILD_ID" \
-              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Content-Type: application/json" \
-              -d '{"status":"failed","progress_stage":"Build failed","error_message":"The APK build or upload failed."}'
+            .github/scripts/supabase-request.sh PATCH \
+              "$SUPABASE_URL/rest/v1/builds?id=eq.$BUILD_ID" \
+              '{"status":"failed","error_message":"The APK build or upload failed."}' || true
           fi
