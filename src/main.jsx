@@ -232,7 +232,12 @@ function App() {
       }
 
       if (!data?.build_id) {
-        throw new Error('The build service did not return a build ID.');
+        setActiveBuild(null);
+        showNotice(
+          'Your APK build request was sent to GitHub Actions. Track the build in GitHub Actions.',
+          'success'
+        );
+        return;
       }
 
       setActiveBuild({
