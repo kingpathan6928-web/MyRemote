@@ -46,6 +46,10 @@ function App() {
   const [activeBuild, setActiveBuild] = useState(null);
   const [downloadBusy, setDownloadBusy] = useState(false);
 
+  const permissionsLocked = saving || Boolean(
+    activeBuild && ['queued', 'building', 'uploading'].includes(activeBuild.status)
+  );
+
   useEffect(() => {
     if (!supabase) {
       setAuthReady(true);
@@ -645,6 +649,8 @@ function App() {
                       className={'permission ' + (selected.includes(id) ? 'selected' : '')}
                       key={id}
                       onClick={() => toggle(id)}
+                      disabled={permissionsLocked}
+                      aria-disabled={permissionsLocked}
                     >
                       <span className="permicon"><Icon size={18} /></span>
                       <span className="permtext">
