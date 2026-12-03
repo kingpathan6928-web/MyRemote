@@ -735,7 +735,7 @@ function App() {
                     </div>
                     <button className="primary" type="submit" disabled={saving}>
                       {saving && <LoaderCircle className="spin" size={17} />}
-                      {saving ? 'Submitting your app…' : 'Try Again'}
+                      {saving ? 'Submitting your app…' : 'Create Android App'}
                       <ArrowRight size={17} />
                     </button>
                   </div>
